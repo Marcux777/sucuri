@@ -1,156 +1,252 @@
 # Especificação da sucuri
 
-Aprendizado de máquina em Bend puro. O contrato tem duas partes: os tipos e as assinaturas, em
-[`sucuri.bend`](../sucuri.bend), que o Bend confere; e o comportamento, aqui. Mudou um dos dois, muda o contrato antes
-do código. **Nada está implementado ainda.**
+Aprendizado de máquina em Bend puro. O Bend confere os tipos e as assinaturas de
+[`sucuri.bend`](../sucuri.bend). Este documento define o comportamento e os critérios de teste.
+**As funções continuam sem implementação.**
 
 ## Escopo
 
-Da tabela à previsão: amostra, métricas, validação cruzada, regressão linear e regressão logística de duas classes. E a
-forma de um ambiente de aprendizado por reforço. Árvores, redes neurais e agentes ganham contrato próprio quando
-começarem, sobre as formas comuns daqui. Também ficam para depois: mais de duas classes, pesos por linha e partes por
-grupo ou por tempo.
-
-Todo número é `F32`, o único tipo real do Bend 2.0.40. Toda função que pode falhar devolve um `Res`, com uma mensagem
-que diz o que estava errado e onde, e o número com que o programa termina se ninguém tratar o erro: sempre 22, como no
-tamandua. Nenhuma corrige a entrada em silêncio. Linhas e colunas são contadas a partir de 1 nas mensagens.
+Da tabela à previsão, a biblioteca cobre amostras, métricas, validação cruzada, regressão linear e regressão
+logística binária. Também define como avaliar um agente já treinado. Árvores, redes neurais, treino de agentes,
+modelos multiclasse, pesos por linha e partes por grupo ou tempo ficam para contratos futuros.
 
 ## Formas comuns
 
-Um vetor em Bend tem um dono só. Por isso uma função que recebe dados os devolve junto com a resposta, `With(X, A)`, e
-`use` abre o par. `cross` e `play` só dependem destas formas:
+Um vetor em Bend tem um dono só. Em caso de sucesso, `With(X, A)` devolve os dados de entrada com a resposta.
+Os dados mantêm dimensões, nomes, ordem e valores lógicos. O estado do ambiente e o do agente em E1–E5 podem
+evoluir. `use` abre o par para a continuação ou encerra o programa com o erro recebido.
 
-| | Forma |
+| Operação | Assinatura |
 |---|---|
-| treinar | `C -> Sample -> Res(With(Sample, M))` |
-| prever | `M -> Mat -> Res(With(Mat, Vec))` |
-| dar nota | `Guess -> Res(With(Guess, F32))` |
-| ambiente | `U32 -> S`, `S -> A -> Step<S>` e `S -> With(S, O)` |
-| agir | `M -> O -> With(M, A)` |
+| Treinar | `C -> Sample -> Res(With(Sample, M))` |
+| Prever | `M -> Mat -> Res(With(Mat, Vec))` |
+| Dar nota | `Guess -> Res(With(Guess, F32))` |
+| Ambiente | `U32 -> S`, `S -> A -> Step<S>` e `S -> With(S, O)` |
+| Agir | `M -> O -> With(M, A)` |
 
-A configuração `C` é um valor comum e pode vir da linha de comando. O modelo `M` pode ser de qualquer tipo, inclusive um
-que não se copia, como uma rede com os pesos em vetores: `cross` usa cada modelo uma vez, e `act` devolve o seu. As
-funções entram como argumentos `~`, fixados na compilação, na ordem de [`sucuri.bend`](../sucuri.bend).
+A configuração `C` pode vir da linha de comando. O modelo `M` pode ter pesos em vetores que não se copiam.
+`cross` usa cada modelo uma vez e `act` devolve o seu. Os argumentos `~` são fixados na compilação.
+
+As operações que podem falhar devolvem `Res`. O erro da biblioteca tem código 22 e identifica a operação, o dado
+e a causa. Mensagens contam linhas, colunas e partes a partir de 1. Índices internos começam em 0. A biblioteca
+recusa entradas inválidas sem consertá-las em silêncio.
+
+## Precisão e limites
+
+Os valores reais da interface são `F32`. As fórmulas usam o valor exato dessas entradas já arredondadas.
+`Q(t)` denota arredondamento para o `F32` mais próximo, com desempate pelo significando par e subnormais
+preservados. Os dois zeros são iguais nas comparações, inclusive em empates e na estratificação.
+`σ` é o desvio padrão populacional, com divisor `n`.
+
+Um resultado real exigido fora da faixa finita de `F32` é erro. Valores pequenos podem arredondar a zero.
+Um intermediário que transborda ou se perde ao elevar ao quadrado não torna o resultado matemático inválido.
+Reescalar os cálculos quando necessário. Uma perda de precisão interna não autoriza devolver zero, infinito,
+NaN ou uma nota substituta. As tolerâncias abaixo são critérios de conformidade, não cálculos extras exigidos
+da biblioteca em tempo de execução.
 
 ## Dados
 
-- **D1.** `Mat` é uma matriz por linhas com o nome de cada coluna; `Vec`, um vetor; `Sample`, uma matriz e um vetor com
-  o mesmo número de linhas. Só existem com pelo menos uma linha e uma coluna, **todos os valores finitos**, e um vetor
-  com lugar para todos eles. Duas colunas não têm o mesmo nome. `mat`, `vec` e `sample` conferem isso e são o único
-  jeito de construí-los; quem os recebe não confere de novo. O que o vetor tem depois da última linha não importa e pode
-  ser qualquer coisa, até NaN.
-- **D2.** Um valor faltante ou infinito é recusado com a coluna e a linha: `column "Age", row 6: missing or not finite`.
-- **D3.** `sample_of(colunas, alvo, tabela)` e `features_of(colunas, tabela)` leem de uma tabela do tamandua. O alvo não
-  pode estar entre as colunas, e nenhuma coluna pode ser pedida duas vezes. `put` grava um vetor como coluna de uma
-  tabela com o mesmo número de linhas. Um inteiro acima de 2^24 chega arredondado, como o tamandua documenta.
+- **D1.** Os construtores de registros são públicos. `vec`, `mat` e `sample` validam suas entradas, e toda operação
+  pública que consome esses registros confere os mesmos invariantes, inclusive nos campos internos e nos retornos
+  externos. A verificação vale também para registros montados à mão. Uma operação pode aproveitar uma validação
+  já feita sobre os mesmos dados dentro da própria chamada.
+  - Um `Array` válido é uma árvore binária perfeita com capacidade de 1 a `2^31` folhas. Verificar a estrutura e
+    a capacidade antes de indexar. Um `Vec` usa as primeiras `n` posições, com `1 ≤ n ≤ capacidade`.
+  - Uma `Mat` tem dimensões positivas e exatamente `cols` nomes distintos. Antes de qualquer produto ou acesso,
+    conferir `rows ≤ ⌊capacidade / cols⌋`. Para criar a matriz, usar o teto de `2^31` células na mesma conta.
+    Conferir as contagens antes de convertê-las para `U32`. A célula `(i, j)` ocupa `i × cols + j`.
+  - Os valores usados são finitos. As posições excedentes podem conter até NaN e não entram no cálculo.
+    Em `Sample`, o número de linhas da matriz é igual ao comprimento do alvo.
+- **D2.** Uma falha de dimensão ou capacidade identifica a forma recebida e o limite. Um valor faltante ou
+  não finito identifica a coluna ou o vetor e a linha, como em `column "Age", row 6: missing or not finite`.
+- **D3.** `sample_of` e `features_of` leem uma tabela válida do tamandua na ordem das colunas pedidas.
+  Recusam lista vazia, repetição, coluna ausente ou de texto e violações de D1–D2. Em `sample_of`, o alvo
+  também deve ser numérico, existir e ficar fora das entradas. Inteiros acima de `2^24` em módulo podem sofrer
+  arredondamento. `put` exige tantas linhas quanto valores e grava uma coluna numérica. Substitui a de mesmo
+  nome na posição original ou acrescenta a nova no fim, conforme [A3 do tamandua](../deps/tamandua/docs/especificacao.md).
 
 ## Métricas
 
-Recebem um `Guess`: a verdade e a previsão, com o mesmo número de linhas. Um resultado que não é finito é recusado.
+`guess` exige vetores válidos de mesmo comprimento. Cada métrica confere os dois arrays de `Guess` como
+vetores de comprimento `n` segundo D1, inclusive quando o registro veio diretamente do usuário.
 
-- **M1.** `rmse`, `mae`: raiz do erro quadrático médio e erro absoluto médio.
-- **M2.** `r2`: `1 - Σ(y - p)² / Σ(y - média de y)²`. Verdade constante é recusada.
-- **M3.** `accuracy`: parte das linhas em que as duas classes são iguais. Classe é um número inteiro; outra coisa é
-  recusada, porque costuma ser uma probabilidade. `decide(corte, p)` dá 1 onde `p >= corte` e 0 no resto, e
-  `accuracy_at(corte, ...)` faz as duas coisas. O corte é finito.
-- **M4.** `log_loss`: média de `-ln(p)` onde a verdade é 1 e de `-ln(1 - p)` onde é 0. Verdade fora de {0, 1} ou
-  previsão fora de [0, 1] é recusada. A previsão é limitada a [2^-23, 1 - 2^-23], como o scikit-learn faz com `F32`.
-- **M5.** `auc`: a probabilidade de uma linha de verdade 1 ter previsão maior que uma de verdade 0, com empate valendo
-  meio. As contagens são inteiros exatos de 64 bits, em dois `U32`, para qualquer número de linhas; só a conversão para
-  `F32` e a divisão arredondam. Verdade fora de {0, 1} ou com uma classe só é recusada.
-- **M6.** Nas demais, as somas são compensadas: o erro não cresce com o número de linhas.
+- **M1.** `rmse` e `mae` calculam a raiz do erro quadrático médio e o erro absoluto médio. A escala dos resíduos
+  deve permitir calcular a média mesmo quando um quadrado isolado não cabe em `F32`.
+- **M2.** `r2` calcula `1 − Σ(y − p)² / Σ(y − média(y))²`. Recusa verdade constante, determinada pela igualdade
+  dos valores originais. A média de referência mantém a precisão necessária para centralizar os dados.
+- **M3.** `accuracy` exige rótulos inteiros nos dois vetores e devolve a fração de acertos. `decide` converte
+  escores finitos em 1 quando `p ≥ corte` e em 0 nos demais casos. `accuracy_at` exige verdade em {0, 1} e
+  compara com o resultado de `decide`. O corte é finito e o escore pode estar fora de [0, 1]. Ambas as
+  acurácias contam os acertos exatamente e devolvem `Q(acertos / n)`.
+- **M4.** `log_loss` aceita verdade em {0, 1}, inclusive uma classe só. Primeiro recusa previsões fora de [0, 1].
+  Depois limita cada probabilidade a `[2⁻²³, 1 − 2⁻²³]` e calcula a média de `−ln(p)` para 1 e `−ln(1 − p)`
+  para 0. Preservar a contribuição de probabilidades pequenas, por exemplo com o equivalente a `−log1p(−p)`.
+- **M5.** `auc` exige as duas classes 0 e 1 e admite qualquer escore finito. Para cada par positivo–negativo,
+  contar uma vitória `V` se o positivo tiver escore maior e um empate `E` se forem iguais. Com `P` positivos
+  e `N` negativos, devolver `Q((2V + E) / (2PN))`. As contagens e os produtos são inteiros exatos de até
+  64 bits, representáveis por dois `U32`. Arredondar a razão uma única vez, sem converter os termos antes.
+- **M6.** Nas métricas M1, M2 e M4, usar somas compensadas ou de precisão equivalente. Para referência real
+  `r` e resultado `v`, exigir `|v − r| ≤ 1e−6 × |r| + 2⁻¹⁴⁹` em M1 e M4, e `|v − r| ≤ 1e−6 × max(1, |r|)`
+  em M2. RMSE, MAE e log loss são não negativas. Erros nulos dão RMSE e MAE exatamente zero.
+  M3 e M5 exigem o arredondamento especificado, sem tolerância adicional.
 
 ## Validação
 
-- **V1.** `folds(k, semente, amostra)` sorteia as linhas em k partes cujos tamanhos diferem em no máximo 1.
-  `2 <= k <= linhas`; fora disso é recusado.
-- **V2.** `stratified` faz o mesmo e, além disso, a contagem de cada valor do alvo difere em no máximo 1 entre as
-  partes. Um valor com menos de k linhas é recusado, o que também barra um alvo contínuo. Assim todo treino vê todas as
-  classes.
-- **V3.** A mesma semente dá as mesmas partes em qualquer máquina. O sorteio é este: o gerador sfc32 começa em
-  `(a, b, c, contador) = (0, semente, 0, 1)` e descarta 12 números; cada linha, em ordem, recebe o número seguinte; as
-  linhas são ordenadas por ele, e empate fica na ordem original. Em `stratified`, uma segunda ordenação estável, pelo
-  valor do alvo, vem depois. A linha na posição i, de 0, vai para a parte `i mod k`.
-- **V4.** Só `folds` e `stratified` constroem um `Folds`. `cross` recusa um que tenha outro número de linhas que a
-  amostra. Ela treina k vezes, cada uma sem uma das partes, e prevê a parte que ficou fora. Devolve a nota de cada
-  parte e, para cada linha, a previsão do modelo que não a viu. Quem chama escolhe a função de nota.
-- **V5.** `cross` para no primeiro erro de treino, previsão ou nota, e a mensagem diz em que parte foi. Não há
-  resultado parcial: por exemplo, `auc` numa parte com uma classe só é erro, e `stratified` é o que o evita.
-- **V6.** `cross` avalia o modelo, e não o preparo da tabela. Uma média usada para preencher faltantes antes dela já viu
-  todas as linhas, e a nota sai um pouco otimista. Enquanto não houver preparo por parte, isso é um limite conhecido.
+- **V1.** `folds(k, semente, amostra)` exige `2 ≤ k ≤ n` e devolve `Folds` de tipo `Plain`. Cada linha pertence
+  a uma parte e os tamanhos diferem em no máximo 1.
+- **V2.** `stratified` devolve o tipo `Stratified`. Além de V1, exige ao menos `k` ocorrências de cada valor
+  observado do alvo e distribui cada valor com diferença máxima de 1 entre partes. O agrupamento usa igualdade
+  numérica, sem inferir a tarefa. Um alvo constante ou valores fracionários repetidos podem satisfazer a regra.
+- **V3.** A mesma semente e os mesmos dados dão as mesmas partes em qualquer máquina. No sfc32, começar com
+  `(a,b,c,t) = (0,semente,0,1)`. Emitir `u = a + b + t` e atualizar simultaneamente para
+  `(b XOR (b >> 9), 9c, rotl32(c,21) + u, t + 1)`, com aritmética módulo `2^32` e deslocamento lógico.
+  Descartar 12 saídas. Atribuir uma saída por linha na ordem original. Ordenar pelo inteiro sem sinal crescente,
+  desempatando pelo índice original. Em `stratified`, ordenar depois de forma estável pelo alvo crescente.
+  A posição `i`, a partir de 0, vai para a parte `i mod k`.
+- **V4.** `Folds` associa partes a posições. Quem reutiliza uma divisão deve preservar a ordem das observações.
+  `cross` não identifica o conjunto de origem. Antes do primeiro treino, confere a amostra, `n` igual ao total
+  de linhas, `k`, capacidade de `part` segundo D1, índices em `[0,k)` e equilíbrio V1. Se o tipo for
+  `Stratified`, reconfere V2 com o alvo atual. Não exige reproduzir o sorteio de V3.
+  Para cada parte em ordem crescente, treina nas demais e prevê somente a parte retida, preservando a ordem
+  relativa das linhas em cada subconjunto. `Cross.marks` traz as `k` notas nessa ordem e `Cross.said` uma
+  previsão por linha na posição original.
+- **V5.** Conferir os dados devolvidos por `fit`, `predict` e `mark` segundo D1, as regras de `Guess` e a
+  preservação de `With`. Exigir de `predict` um vetor válido com exatamente uma previsão por linha retida, antes
+  de chamar `mark`. A nota deve ser finita. No primeiro erro, preservar a causa e indicar a etapa e a parte,
+  sem resultado parcial. A estratificação garante ambas as classes para AUC se o alvo contém exatamente 0 e 1
+  e satisfaz V2. Com uma única classe, M5 continua recusando a nota.
+- **V6.** `cross` avalia o modelo. O preparo anterior da tabela pode ter usado as linhas retidas, por exemplo
+  no preenchimento pela média global. Isso pode enviesar a nota. O preparo por parte fica para outro contrato.
 
 ## Modelos lineares
 
-A previsão é `b + Σ w·x`, e a da logística é `1 / (1 + e^-(b + Σ w·x))`.
+Com `z = b + Σ wⱼ xⱼ`, a previsão da linear é `z` e a da logística é `sigmoide(z) = 1 / (1 + exp(−z))`.
+As regras de entrada, posto, convergência e representação valem nesta ordem. A penalidade é `λ`.
 
-- **L1.** `linear(penalidade, amostra)` minimiza `Σ (y - b - x·w)² + penalidade·Σ w²`.
-- **L2.** `logistic(penalidade, amostra)` minimiza `Σ perda + penalidade/2·Σ w²`, com a perda de M4 sem limite. É o
-  `LogisticRegression` do scikit-learn com `C = 1/penalidade`. O alvo só tem 0 e 1, e os dois aparecem.
-- **L3.** O termo `b` não é penalizado. Os pesos são os das colunas como vieram. A padronização feita por dentro não
-  muda o mínimo, porque a coluna j, dividida pelo seu desvio `s_j`, leva a penalidade `penalidade / s_j²`. Coluna
-  constante tem peso 0. Com y constante, a linear dá pesos 0 e prevê essa constante.
-- **L4.** A penalidade é finita e não negativa. Na logística é maior que zero: sem ela, classes que as colunas separam
-  sem erro não têm resposta finita.
-- **L5.** Uma coluna é dependente quando o seu pivô na QR é menor que `3e-6` da norma da coluna, as duas coisas já com a
-  penalidade e medidas no primeiro passo, em que todas as linhas têm o mesmo peso. Sem penalidade, e com as colunas
-  padronizadas, esse quociente é a raiz da parte da variância que as outras não explicam. Uma coluna dependente é
-  recusada pelo nome, porque a resposta não é única em `F32`. A penalidade aumenta o pivô: uma coluna constante passa
-  com qualquer uma positiva, e uma coluna repetida, de desvio s em n linhas, com uma acima de cerca de `5e-12·n·s²` na
-  linear e de `1e-12·n·s²` na logística.
-- **L6.** Exatidão nas linhas do treino, contra o mínimo calculado em precisão dupla com as mesmas entradas `F32`: a
-  previsão da linear difere em até `1e-5` desvios padrão de y, e a probabilidade da logística em até `1e-5`. Vale com
-  pivôs relativos a partir de `1e-4`. Entre `3e-6` e `1e-4` o modelo sai, mas sem essa garantia.
-- **L7.** O treino termina quando a queda prevista para o passo seguinte é desprezível perto da soma minimizada, ou
-  quando ela para de cair por causa do arredondamento. Um passo que aumenta a soma é cortado ao meio até deixar de
-  aumentar. Com 100 passos sem terminar, ou um número acima do maior `F32`, é recusado. Nunca sai um modelo com valor
-  não finito. Classes que as colunas separam sem erro têm resposta com penalidade a partir de `1e-6`.
-- **L8.** O modelo guarda os nomes das colunas. `predict` recusa uma matriz com outras colunas ou em outra ordem.
-  Também recusa uma previsão que passa do maior `F32`.
-- **L9.** Um modelo linear é um valor comum: pode ser usado quantas vezes for preciso. Ele guarda cada coluna
-  a partir do seu centro, e o `b` de L1 e L2 é `base - Σ weight·center`.
+- **L1.** `linear` ajusta o mínimo de `Σ(y − z)² + λ Σwⱼ²`.
+- **L2.** `logistic` exige exatamente as duas classes 0 e 1. Minimiza
+  `Σ[max(z,0) − yz + ln(1 + exp(−|z|))] + (λ/2) Σwⱼ²`. A perda usa o escore sem o recorte de M4.
+  Para comparação com `LogisticRegression` de penalidade L2, usar `C = 1/λ` e intercepto livre.
+- **L3.** O intercepto fica fora da penalidade. Os pesos do modelo usam as unidades originais. Se uma coluna
+  for dividida por `sⱼ = σ(xⱼ) > 0`, a penalidade de seu coeficiente padronizado passa a `λ/sⱼ²`.
+  Com penalidade positiva, retirar as colunas constantes antes da divisão e guardar peso zero para elas.
+  Sem penalidade, uma coluna constante é dependente do intercepto e L5 a recusa. Após as verificações de
+  entrada e posto, a linear com alvo constante devolve pesos zero e prevê exatamente essa constante.
+- **L4.** Exigir `λ` finito, com `λ ≥ 0` na linear e `λ > 0` na logística.
+- **L5.** A decisão de posto segue uma QR de referência nas colunas centradas e padronizadas, sem o intercepto.
+  Ordenar as colunas por nome em ordem lexicográfica de pontos de código Unicode, sem normalização e sem
+  pivotamento adicional. Essa ordem serve à decisão de posto. A interface preserva a ordem de entrada.
+  - Para a coluna `j` de desvio positivo, empilhar `√h (xⱼ − média(xⱼ)) / sⱼ` e `(√λ / sⱼ) eⱼ`,
+    onde `eⱼ` é a coluna correspondente da identidade. Usar `h = 1` na linear e `h = 1/4` na logística
+    (escore inicial zero). Chamar a coluna resultante de `Aⱼ`.
+  - O pivô relativo `ρⱼ` é a norma do resíduo após projetar `Aⱼ` sobre as colunas anteriores, dividida
+    por `‖Aⱼ‖₂`. Equivale a `|Rⱼⱼ| / ‖Aⱼ‖₂`. Atribuir `ρⱼ = 0` às constantes sem penalidade, sem dividir
+    por zero. As constantes retiradas por L3 não entram na QR.
+  - Recusar pelo nome a primeira coluna nessa ordem com `ρⱼ < 3e−6`. É um limite de condicionamento.
+    Mesmo um mínimo único pode cair abaixo dele. Se não restar nenhuma coluna, ajustar só o intercepto.
+- **L6.** Para treinos aceitos com todos os pivôs relativos pelo menos `1e−4`, inclusive o caso de apenas
+  intercepto, verificar a exatidão em **cada linha de treino**. Se `3e−6 ≤ mín(ρⱼ) < 1e−4`, L5 permite
+  tentar o ajuste sem essa garantia. L7 e L8 continuam valendo.
+  1. Calcular o mínimo de referência `(b*, w*)` de L1 ou L2 em precisão superior sobre as entradas `F32`.
+     Chamar de `pᵢ*` a previsão real desse mínimo, com a função de ligação aplicada.
+  2. Construir um modelo de referência representável com centros `cⱼ = Q(média(xⱼ))`, pesos `uⱼ = Q(wⱼ*)`
+     e base `a = Q(b* + Σ wⱼ* cⱼ)`. Calcular em precisão superior
+     `qᵢ = Q(ligação(a + Σ uⱼ (xᵢⱼ − cⱼ)))`. Se algum argumento de `Q` exceder a faixa finita, exigir
+     recusa por limite numérico. A referência independe dos parâmetros que a implementação devolveu.
+  3. Para a previsão devolvida `pᵢ`, exigir `|pᵢ − pᵢ*| ≤ |qᵢ − pᵢ*| + ε`.
+     Usar `ε = 1e−5 × σ(y)` na linear e `ε = 1e−5` na logística. Registrar separadamente o erro total
+     e a parcela de representação `|qᵢ − pᵢ*|`. A previsão também deve respeitar L8.
+- **L7.** A linear resolve diretamente o problema quadrático de L1, antes de arredondar os parâmetros.
+  Na logística, começar com intercepto e pesos zero. Seja `F` a soma penalizada atual de L2
+  e `Δ = −gᵀd/2` a queda prevista pelo passo completo de Newton `d`, com gradiente `g` dessa mesma
+  função. Aceitar convergência se `F = 0` ou `0 ≤ Δ ≤ 1e−12 × F`. Comparar em escala comum para preservar
+  razões pequenas. Um teste de parada satisfeito não dispensa L6.
+  - Se ainda não convergiu, tentar o passo completo e até 24 reduções à metade, aceitando a primeira queda
+    estrita de `F`. Se nenhuma ocorrer, recusar por estagnação. Reavaliar a parada após cada passo aceito,
+    inclusive o centésimo. Se ainda não convergiu após 100 passos, recusar por limite de iterações.
+  - Nos dois modelos, recusar falha numérica identificada, como parâmetro final fora da faixa finita.
+    Na logística, recusar direção sem descida fora da convergência. Não devolver modelo parcial ou não finito.
+    Separação perfeita não é motivo de recusa
+    por si só e não prevalece sobre L4–L7. Os casos de sucesso obrigatórios estão nos testes abaixo.
+- **L8.** `predict` valida a matriz e o modelo, inclusive quando montado à mão. Exige base, centros e pesos
+  finitos e exatamente um termo por coluna, com os mesmos nomes na mesma ordem. Calcular a ligação de forma
+  estável. Uma exponencial intermediária grande não invalida uma probabilidade finita. Recusar saída fora
+  da faixa finita. Para a previsão real `r` **do modelo armazenado**, exigir erro absoluto de até
+  `1e−6 × |r| + 2⁻¹⁴⁹` na linear e `1e−6` na logística, sempre com probabilidade em [0, 1].
+- **L9.** `Linear` é reutilizável. `Identity` indica a regressão linear e `Logit`, a logística. O escore armazenado
+  é `base + Σ weightⱼ (xⱼ − centerⱼ)`. O intercepto nas unidades originais é `base − Σ weightⱼ centerⱼ`.
+  No ajuste, guardar os centros de L6 e restaurar a ordem original dos termos, inclusive os de peso zero.
 
 ## Ambientes
 
-- **E1.** Um ambiente são três funções: `reset(semente)` dá o estado inicial; `step(estado, ação)`, o estado seguinte, a
-  recompensa e a situação; `view(estado)`, a observação. O agente só recebe a observação.
-- **E2.** Todo sorteio do ambiente vem do estado, e o primeiro, da semente. A mesma semente com as mesmas ações dá o
-  mesmo episódio.
-- **E3.** A situação distingue `Over`, um fim pelas regras, de `Cut`, um corte por limite de passos. Depois de `Over`
-  não há mais recompensa; depois de `Cut` haveria. A distinção é para quem treina, e `play` trata as duas do mesmo
-  jeito.
-- **E4.** `play` **avalia** um agente; não treina. Joga `episodes` episódios e devolve a soma das recompensas de cada
-  um, na ordem, com a do último passo incluída. Um episódio acaba em `Over`, em `Cut` ou depois de `limit` passos. Zero
-  episódios ou limite zero é recusado, e também uma soma não finita.
-- **E5.** A semente de cada episódio é o número seguinte do gerador de V3, começado com a semente dada e já sem os 12
-  descartados. `act` recebe só a observação: não vê recompensa, situação nem começo de episódio. O que o agente guarda,
-  como o estado de um sorteio, passa de um episódio ao outro. A forma de treinar um agente, e a de um agente com memória
-  por episódio, vêm com o contrato do primeiro algoritmo.
+- **E1.** `reset(semente)` dá o estado inicial. `step(estado, ação)` dá o estado seguinte, a recompensa e a
+  situação. `view(estado)` devolve o estado e a observação. O agente só recebe a observação.
+- **E2.** Todo sorteio do ambiente vem do estado e o primeiro vem da semente. A mesma semente com as mesmas
+  ações dá o mesmo episódio.
+- **E3.** `Over` indica término pelas regras do ambiente. `Cut` indica interrupção por limite de passos com
+  continuação possível. Se os dois eventos coincidirem, prevalece `Over`. Ao comparar com o Gymnasium,
+  mapear `terminated` para `Over`, inclusive com `truncated` verdadeiro. Só `truncated` dá `Cut` e ambos falsos
+  dão `Going`.
+- **E4.** `play` avalia um agente sem treiná-lo. Devolve a soma das recompensas de cada episódio em ordem,
+  incluindo a do último passo uma única vez. Encerra o episódio em `Over`, em `Cut` ou após `limit` passos.
+  O limite externo de `play` só interrompe episódios ainda em curso. Recusar zero episódios ou limite zero,
+  recompensa não finita ou soma final fora da faixa finita, indicando episódio e passo quando aplicável.
+- **E5.** Cada episódio usa a próxima saída do gerador V3, iniciado uma vez com a semente dada e os 12 descartes.
+  `act` recebe a observação, sem recompensa, situação ou sinal de início. O estado do agente passa ao episódio
+  seguinte. Memória específica por episódio fica para o contrato do primeiro algoritmo de treino.
 
 ## Método previsto para os modelos lineares
 
-Não faz parte do contrato, mas é o que torna L6 possível em `F32`. Os dois modelos usam passos de Newton, com a matriz
-do passo vinda de uma fatoração QR das linhas, em blocos de 64 juntados dois a dois. Num protótipo em C, com dez colunas
-e alvo sem ruído, o erro ficou perto de `1e-7`. Com a `XᵀX`, a conta falhou quando uma coluna diferia de uma combinação
-de duas outras por um milésimo do desvio padrão; e uma QR linha a linha perdeu a exatidão com um milhão de linhas. L6
-ainda não foi medida com ruído, penalidade nem na logística. Se a medição mostrar outro limite, ele muda aqui.
+A proposta é resolver a linear e os passos de Newton da logística por QR em blocos de 64 linhas juntados
+dois a dois. Num protótipo em C
+com dez colunas e alvo sem ruído, o erro ficou perto de `1e−7`. A conta com `XᵀX` falhou quando uma coluna diferia
+de uma combinação de duas outras por um milésimo do desvio padrão. A QR linha a linha perdeu exatidão com um
+milhão de linhas. Esses ensaios não verificam L6 nem a convergência de L7 em Bend.
 
 ## Como será verificado
 
-Hoje `make check` confere os tipos e as assinaturas. Cada função só conta como pronta com a sua parte destes testes, que
-rodam no contêiner. O Python só aparece aqui.
+Hoje `make check` confere tipos e assinaturas. Os testes abaixo são requisitos para as implementações futuras.
+Rodar as comparações em Python no contêiner. Quantizar as entradas em `F32` uma vez e promover os mesmos valores
+para a referência. Começar em precisão dupla e aumentar a precisão quando cancelamento, extremos, empate de
+arredondamento ou proximidade de um limiar puderem mudar o veredito. Usar inteiros ou razões exatas quando
+possível. Se a referência não decidir o caso, registrar a pendência sem aprovar o teste.
 
-- **Métricas:** casos sorteados com empates, contra o scikit-learn com as mesmas entradas `F32`. Tolerância relativa de
-  `1e-6`; a acurácia e a AUC, até o último arredondamento. Um caso de AUC passa de 2^32 pares.
-- **Validação:** as partes, iguais às de uma segunda implementação em Python de V3, e as contagens de V1 e V2.
-- **Modelos:** o mínimo em precisão dupla, por uma conta própria no Python, com ruído no alvo, médias grandes, escalas
-  diferentes, colunas quase repetidas, penalidades de 1e-6 a 1e4 onde L5 aceita, classes quase separáveis e classes
-  separadas sem erro com penalidade de 1e-6, que precisam de resposta; e os conjuntos reais `diabetes` e
-  `breast_cancer`, contra `Ridge` e `LogisticRegression` com tolerância apertada.
-- **Dados:** os vetores dos testes têm lixo depois da última linha, e o número de linhas raramente é potência de 2.
-- **Ambientes:** um CartPole escrito nos testes, contra o do Gymnasium, um passo de cada vez: os dois partem do mesmo
-  estado sorteado, cada número do estado seguinte difere em até `1e-5`, e a recompensa e a situação são iguais. Estados
-  a menos de `1e-4` de um limite das regras ficam de fora.
-- **Mensagens e recusas:** casos escritos, com a saída esperada.
+A referência matemática decide a correção. Registrar à parte a compatibilidade com o scikit-learn, incluindo
+versão, tipos, parâmetros e diferenças. Em M4 aplicar os limites de `F32` explicitamente na referência e passar
+`labels=[0,1]` ao comparar uma única classe. Em M2 a verdade constante é erro. A linear sem penalidade recusa
+dependência em vez de escolher uma solução de norma mínima. A logística exige penalidade positiva.
 
-Diferenças deliberadas do scikit-learn: `r2` com verdade constante é erro, e não 0 ou 1; a regressão sem penalidade com
-colunas dependentes é erro, e não a solução de norma mínima; a logística sem penalidade não existe.
+### Casos de aceitação e regressão
+
+- **Dados e fronteiras.** Usar capacidades maiores que o comprimento lógico, sobra com NaN e tamanhos que não
+  sejam potências de dois. Recusar registros diretos com comprimento zero, árvore irregular, matriz 7 × 9 em uma
+  célula, dimensões 65536 × 65536 e nomes repetidos. Conferir ida e volta com o tamandua, inclusive substituição
+  e acréscimo. Em toda recusa, conferir a causa, a localização aplicável e o código 22.
+- **Métricas.** Incluir casos sorteados, empates e os seguintes resultados sobre entradas quantizadas.
+  - Para `y = [16777216,16777218]` e previsões iguais a 16777216, R² vale −1. Para `y = [−a,a]` e previsões
+    zero, RMSE vale `a` e R² vale zero, com `a = Q(1e20)` e `a = Q(1e−30)`.
+  - Em M3 testar igualdade no corte, escore fora de [0, 1] e recusa de verdade 2 em `accuracy_at`. Em M4
+    conferir `y = [0,1]` e `p = [9 × 2⁻²⁵,1]` contra a fórmula estável, além de classe única e recorte nas pontas.
+  - Em M5 testar mais de `2^32` pares e o caso de 4097 linhas de cada classe, uma vitória e nenhum empate.
+    Exigir `Q(1 / 16785409)`. Para produzi-lo, usar positivos com 4096 zeros e um 0,5 e negativos com um 0,25
+    e 4096 uns.
+- **Validação.** Comparar V3 com uma segunda implementação e conferir V1–V2. Testar alvo constante com AUC,
+  fracionários repetidos, troca do alvo que invalida o equilíbrio, parte fora da faixa, vetor previsto curto,
+  alteração dos dados devolvidos e nota não finita. Conferir interrupção na etapa correta e ordem de saída.
+- **Modelos.** Verificar L5–L8 contra referência independente, com ruído, médias grandes, escalas distintas,
+  colunas quase repetidas e penalidades de `1e−6` a `1e4`. Comparar também `diabetes` e `breast_cancer` com
+  `Ridge` e `LogisticRegression` convergidos. Nos casos abaixo, uma recusa indevida também falha no teste.
+  - Em L5, permutar as colunas e exigir a mesma decisão e o mesmo nome na recusa. Testar constantes com e
+    sem penalidade e os dois lados dos limiares. Na logística com `λ = Q(1e−6)` e `y = [0,1]`, uma coluna
+    `[−1,1]` deve dar modelo. Duas cópias de `[−10000,10000]` levam à recusa pelo segundo pivô, próximo de `2e−7`.
+  - Na linear sem penalidade, usar `x = [−1,−1,1,1]` e `y = [16777216,16777218,16777216,16777218]`.
+    Exigir sucesso. A previsão ideal é 16777217 e a margem de representação é 1.
+  - Com o mesmo `x`, tomar `v = [−1,1,−1,1]`, colunas `x` e `x + 2⁻¹³ v` e alvo `v + 2⁻¹² x`.
+    Exigir sucesso sem penalidade. Os pesos ideais são `−8192 + 2⁻¹²` e `8192`. A margem de representação
+    vale `2⁻¹²` por linha, mesmo com alvo perto de ±1.
+  - Verificar os limites de passos e reduções, ordem de colunas em `predict`, termos inválidos e escores
+    logísticos extremos. Incluir classes quase separáveis e perfeitamente separáveis admitidas por L5.
+- **Ambientes.** Comparar um CartPole dos testes com o Gymnasium a partir do mesmo estado e ação a cada passo.
+  Exigir erro absoluto de até `1e−5` por componente, recompensa igual e situação conforme E3. Excluir da
+  comparação numérica estados a menos de `1e−4` de um limite das regras. Testar separadamente as quatro
+  combinações de sinais de término, o limite externo, a última recompensa e a sequência de sementes de E5.
