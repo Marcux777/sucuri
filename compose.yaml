@@ -1,0 +1,11 @@
+name: sucuri
+services:
+  dev:
+    build:
+      context: docker
+      dockerfile: dev.Dockerfile
+    image: sucuri-dev:local
+    container_name: sucuri-dev
+    init: true
+    volumes:
+      - .:/work:z

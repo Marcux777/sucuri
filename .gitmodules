@@ -1,0 +1,3 @@
+[submodule "deps/tamandua"]
+	path = deps/tamandua
+	url = https://github.com/Marcux777/tamandua
