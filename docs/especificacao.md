@@ -1,5 +1,7 @@
 # Especificação da sucuri
 
+[English](specification.md) · **Português (Brasil)** · [Início](../README.pt-BR.md)
+
 Aprendizado de máquina em Bend puro. O Bend confere os tipos e as assinaturas de
 [`sucuri.bend`](../sucuri.bend). Este documento define o comportamento e os critérios de teste.
 **As funções continuam sem implementação.**
@@ -63,7 +65,7 @@ da biblioteca em tempo de execução.
   Recusam lista vazia, repetição, coluna ausente ou de texto e violações de D1–D2. Em `sample_of`, o alvo
   também deve ser numérico, existir e ficar fora das entradas. Inteiros acima de `2^24` em módulo podem sofrer
   arredondamento. `put` exige tantas linhas quanto valores e grava uma coluna numérica. Substitui a de mesmo
-  nome na posição original ou acrescenta a nova no fim, conforme [A3 do tamandua](../deps/tamandua/docs/especificacao.md).
+  nome na posição original ou acrescenta a nova no fim, conforme [A3 do tamandua](https://github.com/Marcux777/tamandua/blob/8ced41e4b192afd515f8f7877e77da082f0caa57/docs/especificacao.md#vetores).
 
 ## Métricas
 
